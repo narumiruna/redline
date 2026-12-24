@@ -179,6 +179,7 @@ function renderLobbyRoster(lobbyRes, statusText = null) {
   }
 
   latestLobbyState = lobbyRes;
+  window.RedlineDirectory?.lobby(lobbyRes);
   window.RedlineStartFlow?.onRoomSettings?.(lobbyRes); // 房主設定（伺服器權威）：顯示並讓訪客唯讀
   const players = lobbyRes.players || [];
   const chosen = lobbyRes.factions || {};
@@ -542,7 +543,7 @@ async function initLobbyControls() {
     window.addEventListener('resize', resizeStage);
     stageResizeBound = true;
   }
-  loadLanInfo();
+  if (document.documentElement.dataset.runtime !== 'worker') loadLanInfo();
   const nameInput = document.getElementById('playerName');
   if (nameInput && nameInput.dataset.bound !== '1') {
     nameInput.dataset.bound = '1';
@@ -668,12 +669,27 @@ async function createRoom(options) {
   const nameAuto = autoName !== null ? true : playerNameIsSystemDefault();
   // 開始畫面（start_flow_ui.js）選好的房主設定：由伺服器 /create 驗證並保存；沒有走開始畫面則維持原預設。
   const startSettings = window.RedlineStartFlow?.pendingCreate?.() || null;
-  const res = await fetch('/create', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ name: creatorName, device_id: redlineDeviceId(), ...(startSettings || {}) }),
-  });
-  const data = await res.json();
+  const manual = window.RedlineDirectory && startSettings?.control_mode === 'computer';
+  const submit = document.getElementById('createRoomBtn');
+  const back = document.getElementById('sfBackBtn');
+  if (manual && submit.disabled) return;
+  if (manual) submit.disabled = back.disabled = true;
+  let data;
+  try {
+    const res = await fetch('/create', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: creatorName, device_id: redlineDeviceId(), ...(startSettings || {}) }),
+      ...(manual ? { signal: AbortSignal.timeout(8000) } : {}),
+    });
+    data = await res.json();
+  } catch (err) {
+    if (!manual) throw err;
+    updateLobbyStatus('尚未確認建房結果，請以原代號重試。');
+    return;
+  } finally {
+    if (manual) submit.disabled = back.disabled = false;
+  }
   // An automatic request can finish after session recovery or an explicit
   // hide. Never let that late response replace the active session.
   if (cancelled()) return { ok: false, cancelled: true };
@@ -688,6 +704,7 @@ async function createRoom(options) {
   latestLobbyState = null;
   window.RedlineStartFlow?.roomCreated?.(gameId); // 之後任何失敗都從這個房間重試
   saveRedlineSession(creatorName, nameAuto);
+  window.RedlineDirectory?.created();
   markPlayerNameUsed();
   const roomInput = document.getElementById('roomId');
   if (roomInput) {
@@ -1638,24 +1655,30 @@ window.RedlineFactionPickerPad = {
 };
 
 async function joinRoom() {
-  gameId = (document.getElementById('roomId')?.value || '').trim();
+  const listing = window.RedlineDirectory?.selection();
+  const target = (document.getElementById('roomId')?.value || '').trim();
   lobbyTransientStatus = null;
   const roomInput = document.getElementById('roomId');
-  if (roomInput) roomInput.value = gameId;
+  if (roomInput) roomInput.value = target;
   syncLobbyRoomCode();
-  if (!gameId) {
+  if (!target && !listing) {
     updateLobbyStatus('請先把房間代碼貼到「建立 / 加入房間代碼」欄位，再按進入作戰室。');
     return;
   }
   const name = document.getElementById('playerName').value;
   const nameAuto = playerNameIsSystemDefault();
 
-  const savedSession = storedRedlineSessions()[gameId] || null;
-  const payload = {game_id: gameId, name, device_id: redlineDeviceId()};
+  if (listing) {
+    const data = await window.RedlineDirectory.join(listing, name, redlineDeviceId());
+    if (!data) return;
+    return enterJoinedRoom(data.game_id, data, name, nameAuto);
+  }
+  const savedSession = storedRedlineSessions()[target] || null;
+  const payload = {game_id: target, name, device_id: redlineDeviceId()};
   if (savedSession?.player_id && savedSession?.resume_token) {
     payload.player_id = savedSession.player_id;
     payload.resume_token = savedSession.resume_token;
-  } else if (playerId && resumeToken) {
+  } else if (target === gameId && playerId && resumeToken) {
     payload.player_id = playerId;
     payload.resume_token = resumeToken;
   }
@@ -1672,6 +1695,13 @@ async function joinRoom() {
     return;
   }
 
+  return enterJoinedRoom(target, data, name, nameAuto);
+}
+
+async function enterJoinedRoom(target, data, name, nameAuto) {
+  gameId = target;
+  document.getElementById('roomId').value = target;
+  syncLobbyRoomCode();
   playerId = data.player_id;
   resumeToken = data.resume_token;
   latestLobbyState = null;
@@ -1735,6 +1765,7 @@ function flushPendingOutboundActions() {
 }
 
 function connect(options = {}) {
+  window.RedlineDirectory?.stopHosting();
   stopLobbySync();
   if (!gameId || !playerId) return;
   if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
