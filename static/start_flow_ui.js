@@ -480,6 +480,7 @@
       return;
     }
     hideAuto();
+    $('sfBackBtn').hidden = false;
     await focusFirstFaction();
   }
 
@@ -545,7 +546,8 @@
     if (localJoycon && !sf.pending && lobbyEl() && lobbyEl().dataset.flow !== 'start') setFlow('create');
     setJoyconLobby(localJoycon || !!(sf.pending && sf.pending.auto));
     if (session.playerId) {
-      $('sfBackBtn').hidden = true;
+      $('sfBackBtn').hidden = autoSetupActive();
+      $('sfBackBtn').title = '返回主畫面，保留目前席位';
       $('roomSettingsHint').textContent = lobbyRes.host_id === session.playerId ? '' : '房主設定由房主決定，訪客只能查看。';
       // 房主設定為 Joy-Con：每位成員的分頁都啟用搖桿控制（一次；之後尊重玩家自己的開關）。
       if (lobbyRes.control_mode === 'joycon' && ctlApi()) {
@@ -621,6 +623,11 @@
     on('sfAutoRetryBtn', () => { runAutoCreate(); });
     on('sfAutoBackBtn', () => { sf.pending = null; hideAuto(); show('entry', true); });
     on('sfBackBtn', () => {
+      if (window.RedlineSession.current().playerId) {
+        // 已入座時沿用 /new-game，停止本頁的房間同步，這次載入不自動回座。
+        $('emergencyNewGameBtn').click();
+        return;
+      }
       const room = $('roomId');
       if (room) { room.readOnly = false; room.value = ''; }
       sf.pending = null;
