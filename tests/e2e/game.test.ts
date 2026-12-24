@@ -309,4 +309,35 @@ describe("unmodified browser client", () => {
     checkHands(state, await seat(game.host));
     await screenshot(game.host, "ai-turn");
   }, 60_000);
+
+  test("switching to a route category keeps confirm disabled until a route is chosen", async () => {
+    const page = await openPage(browser, server.url);
+    await page.locator("#sfCreateHuman").click();
+    await page.locator("#sfContinueBtn").click();
+    await page.locator("#playerName").fill("A");
+    await page.locator("#createRoomBtn").click();
+    await page.locator("#factionPicker").waitFor();
+    const factions = page.locator("#factionList");
+    await factions.getByRole("button", { name: "紅軍", exact: true }).click();
+    await page.locator('#factionBaseList [data-base-town="北京"]').click();
+    await page.locator("#confirmFactionBtn").click();
+    await page.locator("#factionPicker").waitFor({ state: "hidden" });
+
+    await page.locator("#openFactionPickerBtn").click();
+    await factions.getByRole("button", { name: "臺灣", exact: true }).click();
+    await page.locator("#factionVariantList button").first().waitFor();
+    const info = page.locator("#factionPickerInfo");
+    const confirmButton = page.locator("#confirmFactionBtn");
+    expect(await confirmButton.isDisabled()).toBe(true);
+    expect(await info.innerText()).toContain("臺灣");
+    expect(await info.innerText()).not.toContain("紅軍");
+    expect(await factions.getByRole("button", { name: "臺灣", exact: true }).getAttribute("class")).toContain("active");
+
+    const sent = page.waitForResponse((response) => new URL(response.url()).pathname === "/choose-faction");
+    await page.locator("#factionVariantList").getByRole("button", { name: "綠線", exact: true }).click();
+    expect(await confirmButton.isEnabled()).toBe(true);
+    await confirmButton.click();
+    expect((await sent).ok()).toBe(true);
+    await page.locator("#factionPicker").waitFor({ state: "hidden" });
+  }, 45_000);
 });

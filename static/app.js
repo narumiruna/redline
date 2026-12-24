@@ -1377,7 +1377,8 @@ async function renderFactionPicker() {
   renderLobbyRoster(lobbyRes);
   const confirmed = chosen[playerId] || null;
   const confirmedBase = chosenBases[playerId] || null;
-  const activeChoice = pendingFactionChoice || confirmed;
+  // 切到需要選擇路線的類別（pendingFactionChoice 已清空）時，不能退回上一次確認的陣營，否則確認鈕會依舊顯示舊選擇。
+  const activeChoice = pendingFactionChoice || (pendingFactionCategory ? null : confirmed);
   const activeOptionForSelection = activeChoice ? factionOptionById(activeChoice) : null;
   const impliedBaseOptions = activeOptionForSelection?.base_options || [];
   const impliedBaseResolved = activeOptionForSelection?.base_resolved || {};
@@ -1403,7 +1404,9 @@ async function renderFactionPicker() {
     ? '房間尚無紅軍；你是最後一個席位，只能選擇紅軍陣營。'
     : activeChoice
       ? `目前陣營：${factionDisplayName(activeChoice)}${activeBase ? `｜根據地：${baseDisplayName(activeBase)}${activeBaseTaken ? '（已被其他玩家選擇）' : ''}` : (activeBaseGroup ? `｜根據地類別：${baseDisplayName(activeBaseGroup)}` : '')}`
-      : '請先選擇你的陣營';
+      : pendingFactionCategory && pendingFactionCategory.mode !== 'direct'
+        ? `請選擇「${pendingFactionCategory.label}」的路線後再確認`
+        : '請先選擇你的陣營';
 
   list.innerHTML = '';
   variants.innerHTML = '';
@@ -1427,7 +1430,9 @@ async function renderFactionPicker() {
   const aiRedArmyEnabled = !!lobbyRes.ai_red_army;
   availableFactionCategories.forEach(category => {
     const btn = document.createElement('button');
-    const isSelectedCategory = activeChoice && factionCategoryOf(activeChoice) === category.id;
+    const isSelectedCategory = activeChoice
+      ? factionCategoryOf(activeChoice) === category.id
+      : pendingFactionCategory?.id === category.id;
     const blockedByAi = aiRedArmyEnabled && category.id === 'red_army';
     btn.className = `faction-choice-btn faction-primary-btn${isSelectedCategory ? ' active' : ''}`;
     btn.textContent = category.label;
