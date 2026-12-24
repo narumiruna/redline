@@ -328,11 +328,12 @@ test('index.html: the layers exist, the nav button is the game menu (no old help
   for (const f of ['controller_core.js', 'living_room_core.js', 'controller_living_room.js', 'game_music.js']) {
     assert.ok(html.includes(`/static/${f}?v=${tag}`), f);
   }
-  for (const f of ['app.js', 'hotseat_core.js', 'controller_ui.js', 'room_directory.js']) {
+  for (const f of ['hotseat_core.js', 'controller_ui.js', 'room_directory.js']) {
     assert.ok(html.includes(`/static/${f}?v=player-progress-1`), f);
   }
-  for (const f of ['style.css', 'start_flow_ui.js']) {
-    assert.ok(html.includes(`/static/${f}?v=public-rooms-2`), f);
+  assert.ok(html.includes('/static/start_flow_ui.js?v=public-rooms-2'));
+  for (const f of ['app.js', 'style.css']) {
+    assert.ok(html.includes(`/static/${f}?v=game-port-1`), f);
   }
   assert.ok(fs.existsSync(path.join(ROOT, 'static', 'audio', 'redline-theme.m4a')));
   assert.ok(!/https?:\/\/[^"']*\.(m4a|mp3|ogg|wav)/i.test(html), 'no remote audio');
