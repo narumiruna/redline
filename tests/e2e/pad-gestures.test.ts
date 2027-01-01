@@ -1,7 +1,8 @@
 import type { Browser, Page } from "playwright";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from "vitest";
+import { Card } from "../../packages/engine/models.ts";
 import { pads } from "./bridge.ts";
-import { view } from "./game.ts";
+import { dismissAnnouncements, view } from "./game.ts";
 import { launchBrowser, recordScenario, screenshot, startServer } from "./local.ts";
 import { focus, navigate, padIdle, received } from "./pad-browser.ts";
 import { deal } from "./pad-deal.ts";
@@ -91,6 +92,156 @@ test("eight-card hand scrolls both ways and keeps the late duplicate through red
     { action: "play_card", index: 6, mode: "resource" }, { action: "play_card", index: 5, mode: "resource" },
     { action: "play_card", index: 5, mode: "action" },
   ]);
+  expect(errors).toEqual([]);
+}, 30_000);
+
+test("turn guidance tracks a mixed purchase, cancellation and a safe handoff", async () => {
+  const { page, sends, me, errors } = await deal(browser, server.url, ["樂捐者", "追隨者"]);
+  const resource = page.locator(`${handCard(0)} [data-card-mode="resource"]`);
+  expect(await resource.innerText()).toBe("資金+1");
+  expect(await page.innerText(`${handCard(0)} [data-card-mode="action"]`)).toContain("無效果");
+  const select = (name: string) => page.locator(`.purchase-card-item:has([data-card-name="${name}"]) button`);
+  for (const name of ["分神", "內鬥"]) {
+    expect(await select(name).isDisabled()).toBe(true);
+    expect(await select(name).innerText()).toContain("效果限定");
+    expect(await select(name).evaluate(el => el.classList.contains("purchase-blocked"))).toBe(true);
+  }
+  await select("資本家").click();
+  await select("資助者").click();
+  expect(await page.innerText("#purchaseSelectionSummary")).toContain("還差 1資金");
+  expect(await page.innerText("#phaseActionMeta")).toContain("還差 1資金");
+  expect(await page.isDisabled("#openPurchaseConfirmBtn")).toBe(true);
+  await page.click("#advanceStepBtn");
+  expect(await page.innerText("#lrConfirmInfo")).toContain("資本家、資助者");
+  expect(await page.innerText("#lrConfirmInfo")).toContain("資金 4");
+  await page.click("#lrConfirmCancelBtn");
+  expect(sends).toHaveLength(0);
+  await resource.click();
+  await revision(page, 1);
+  expect(await page.innerText("#phaseActionMeta")).toContain("資源足夠");
+  await page.click("#openPurchaseConfirmBtn");
+  expect(await page.innerText("#purchaseConfirmModal")).toContain("棄牌堆");
+  expect(await page.innerText("#purchaseConfirmModal")).toContain("置頂");
+  await page.click("#purchaseConfirmModal .modal-cancel-btn");
+  expect(await page.isVisible("#purchaseReceipt")).toBe(false);
+  await page.click("#openPurchaseConfirmBtn");
+  await page.click("#confirmPurchaseBtn");
+  await revision(page, 2);
+  const summary = await page.innerText("#purchaseSelectionSummary");
+  expect(summary).toContain("資本家、資助者");
+  expect(summary).toContain("5 資金 ＋ 3 宣傳 → 棄牌堆");
+  expect(me().resources).toEqual({ money: 0, propaganda: 0 });
+  expect(me().deck.discard_pile.map(c => c.name)).toEqual(["樂捐者", "資本家", "資助者"]);
+  await page.click("#purchaseReceipt");
+  expect(await page.innerText("#unavailableActionMessage")).toContain("資本家、資助者");
+  await page.click("#closeUnavailableActionModalIcon");
+  await page.click("#advanceStepBtn");
+  expect(await page.isVisible("#lrConfirmModal")).toBe(false);
+  await revision(page, 3);
+  expect(errors).toEqual([]);
+}, 30_000);
+
+test.each(["pointer", "Joy-Con"])("purchase receipt yields to a timed counter-reaction (%s)", async input => {
+  const { page, press, session, errors } = await deal(browser, server.url, ["領導", "爆料黑幕"]);
+  session.game.players[1].hand = [new Card("情報網", "spy")];
+  const opponent = session.connect("enemyA", () => {})!;
+  await page.click('[data-purchase-index="0"]');
+  await page.click("#openPurchaseConfirmBtn");
+  await page.click("#confirmPurchaseBtn");
+  await revision(page, 1);
+  const receipt = page.locator("#purchaseReceipt");
+  const modal = page.locator("#unavailableActionModal");
+  if (input === "Joy-Con") {
+    // Another tab can play for this seat while the receipt is open.
+    await receipt.click();
+    await modal.waitFor();
+    session.connect("viewer", () => {})!.message({ action: "play_card", index: 0, mode: "action" });
+  } else {
+    await page.click(`${handCard(0)} [data-card-mode="action"]`);
+  }
+  await revision(page, 2);
+  const choice = session.game.pending_choice!;
+  expect(choice).toMatchObject({ type: "reaction_choice", player_id: "enemyA" });
+  expect(await receipt.isDisabled()).toBe(true);
+  if (input === "pointer") await page.evaluate("showPurchaseReceipts()");
+  expect(await modal.isVisible()).toBe(false);
+  opponent.message({ action: "resolve_choice", choice_id: choice.choice_id, index: 1 });
+  await revision(page, 3);
+  expect((await view(page)).pending_choice).toMatchObject({ type: "reaction_choice", player_id: "viewer" });
+  expect(await modal.isVisible()).toBe(false);
+  expect(await receipt.isDisabled()).toBe(true);
+  if (input === "Joy-Con") {
+    await focus(page, ".reaction-choice-yes");
+    await padIdle(page);
+    press("A");
+  } else {
+    await page.click(".reaction-choice-yes");
+  }
+  await revision(page, 4);
+  expect((await view(page)).pending_choice).toBeNull();
+  await receipt.click();
+  expect(await modal.innerText()).toContain("宣傳家");
+  expect(errors).toEqual([]);
+}, 20_000);
+
+test.each([false, true])("cancelled first play preserves the end warning and later committed plays (reload=%s)", async reload => {
+  const { page, me, errors } = await deal(browser, server.url, ["情報網", "樂捐者"], "liberals");
+  me().resources = { money: 0, propaganda: 0 };
+  async function cancelIntel(next: number) {
+    await page.click(`${handCard(0)} [data-card-mode="action"]`);
+    await page.locator("#choiceModalCards button").first().click();
+    await page.locator(".multi-target-choice").first().waitFor();
+    if (reload && next === 3) {
+      await page.reload();
+      await page.locator(".multi-target-choice").first().waitFor();
+      await dismissAnnouncements(page);
+    }
+    await page.click("#closeChoiceModal");
+    await revision(page, next);
+    expect(me().hand[0].name).toBe("情報網");
+    await page.click("#advanceStepBtn");
+  }
+  await cancelIntel(3);
+  expect(await page.innerText("#lrConfirmInfo")).toContain("還有 2 張手牌");
+  await page.click("#lrConfirmCancelBtn");
+  await page.click(`${handCard(1)} [data-card-mode="action"]`);
+  await revision(page, 4);
+  await cancelIntel(7);
+  expect(await page.isVisible("#lrConfirmModal")).toBe(false);
+  await revision(page, 8);
+  expect(errors).toEqual([]);
+}, 30_000);
+
+test("faction-blocked cards stay red when funded and movement needs a legal origin", async () => {
+  const { page, session, me, errors } = await deal(browser, server.url, ["交通經驗丙"]);
+  const game = session.game;
+  game.purchase_area[6] = game._make_support_card("東洋奧援");
+  me().resources = { money: 20, propaganda: 20 };
+  await page.click(`${handCard(0)} [data-card-mode="action"]`);
+  await revision(page, 1);
+  expect(me().moves_left).toBeGreaterThan(0);
+  expect((await view(page)).map.legal_organization_moves).toEqual({});
+  expect(await page.innerText("#phaseActionMeta")).not.toContain("遷移");
+  const blocked = page.locator('[data-purchase-index="6"].purchase-blocked');
+  expect(await blocked.isDisabled()).toBe(true);
+  expect(await blocked.innerText()).toContain("印度研究分析室");
+  expect(await page.isDisabled("#openPurchaseConfirmBtn")).toBe(true);
+  await page.click("#advanceStepBtn");
+  expect(await page.innerText("#lrConfirmInfo")).toContain("移動 2");
+  expect(errors).toEqual([]);
+}, 30_000);
+
+test("rejected payment does not create a receipt or move a card", async () => {
+  const { page, me, errors } = await deal(browser, server.url, ["追隨者"]);
+  await page.click('.purchase-card-item:has([data-card-name="宣傳家"]) button');
+  await page.click("#openPurchaseConfirmBtn");
+  // The browser still has the original balance; the authoritative seat can no longer afford the card.
+  me().resources = { money: 0, propaganda: 0 };
+  await page.click("#confirmPurchaseBtn");
+  await page.waitForFunction(() => !!window.lastGameState.error);
+  expect(await page.isVisible("#purchaseReceipt")).toBe(false);
+  expect(await page.innerText("#purchaseSelectionSummary")).not.toContain("已購買");
+  expect(me().deck.discard_pile).toEqual([]);
   expect(errors).toEqual([]);
 }, 30_000);
 
@@ -187,7 +338,7 @@ test("Red Army aid X takes the resource path, never the discard confirmation", a
   const { page, press, sends, me, errors } = await deal(browser, server.url, ["紅軍奧援", "資助者"]);
   const aid = me().hand[0];
   const { money, propaganda } = me().resources;
-  expect(await page.innerText(`${handCard(0)} [data-card-mode="resource"]`)).toBe("資源");
+  expect(await page.innerText(`${handCard(0)} [data-card-mode="resource"]`)).toBe("資金+1 宣傳+1");
   const hint = await page.innerText("#padHint");
   expect(hint).toContain("X 資源");
   expect(hint).not.toContain("棄置");
